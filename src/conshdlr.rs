@@ -1,4 +1,4 @@
-use crate::{Model, Retcode, Row, Solution, Solving, ffi, scip_call};
+use crate::{Model, Retcode, Row, Solution, Solving, Variable, ffi, scip_call};
 use scip_sys::SCIP_ROW;
 use std::fmt::Debug;
 
@@ -26,6 +26,49 @@ pub trait Conshdlr {
     /// # Returns
     /// * `ConshdlrResult` - The result of enforcing the constraint.
     fn enforce(&mut self, model: Model<Solving>, conshdlr: SCIPConshdlr) -> ConshdlrResult;
+
+    /// Enforce the constraint for a *pseudo solution* (LP not re-solved at this node).
+    ///
+    /// SCIP calls this callback (`CONSENFOPS`) when the LP relaxation is not solved at the
+    /// current B&B node and SCIP evaluates the variable-bounds assignment directly.  Without
+    /// this callback, SCIP assumes the constraint is trivially satisfied for all pseudo
+    /// solutions, which can allow infeasible integer points to enter the primal pool.
+    ///
+    /// The default implementation delegates to [`enforce`](Self::enforce), which is correct
+    /// for constraint handlers whose enforcement logic is identical for LP and pseudo solutions
+    /// (e.g. cut-generating handlers).  Override this method only if the two cases differ.
+    ///
+    /// # Arguments
+    /// * `model` - The current model in solving state.
+    /// * `conshdlr` - The internal SCIP constraint handler.
+    ///
+    /// # Returns
+    /// * `ConshdlrResult` - The result of enforcing the constraint.
+    fn enforce_ps(&mut self, model: Model<Solving>, conshdlr: SCIPConshdlr) -> ConshdlrResult {
+        self.enforce(model, conshdlr)
+    }
+
+    /// Variable lock directions for this constraint.
+    ///
+    /// SCIP's CONSLOCK callback is called (via a dummy constraint object created in
+    /// `include_conshdlr`) and passes `(nlockspos, nlocksneg)` — the multiplicity with
+    /// which it is applying or removing locks.  For each variable to lock, return a tuple
+    /// `(var, pos_mult, neg_mult)` where:
+    ///
+    /// * `pos_mult = 1` means "increasing this variable could violate the constraint"
+    ///   (prevents SCIP from rounding the variable up via dual reductions).
+    /// * `neg_mult = 1` means "decreasing this variable could violate the constraint"
+    ///   (prevents SCIP from rounding the variable down via dual reductions).
+    ///
+    /// The shim calls `SCIPaddVarLocksType(scip, var, locktype,
+    ///   neg_mult * nlockspos + pos_mult * nlocksneg,  // nlocksdown
+    ///   pos_mult * nlockspos + neg_mult * nlocksneg)` for each entry.
+    ///
+    /// Default: no locks — SCIP may freely fix variables.  Only correct if the constraint
+    /// imposes no additional restrictions beyond the explicit LP rows.
+    fn var_lock_dirs(&self) -> Vec<(&Variable, i32, i32)> {
+        vec![]
+    }
 }
 
 /// The result of enforcing a constraint handler.

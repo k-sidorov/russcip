@@ -12,8 +12,8 @@ use crate::{
 use crate::{HeurTiming, Heuristic, scip_call};
 use core::panic;
 use scip_sys::{
-    SCIP, SCIP_CONS, SCIP_CONSHDLR, SCIP_Cons, SCIP_LOCKTYPE, SCIP_NODE, SCIP_RESULT, SCIP_RETCODE,
-    SCIP_SOL, SCIP_Var, Scip,
+    SCIP, SCIP_CONS, SCIP_CONSDATA, SCIP_CONSHDLR, SCIP_Cons, SCIP_LOCKTYPE, SCIP_NODE,
+    SCIP_RESULT, SCIP_RETCODE, SCIP_SOL, SCIP_Var, Scip,
 };
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_int};
@@ -1229,6 +1229,35 @@ impl ScipPtr {
             Retcode::Okay.into()
         }
 
+        extern "C" fn consenfops(
+            scip: *mut SCIP,
+            conshdlr: *mut SCIP_CONSHDLR,
+            _conss: *mut *mut SCIP_CONS,
+            _nconss: std::os::raw::c_int,
+            _nusefulconss: std::os::raw::c_int,
+            _solinfeasible: std::os::raw::c_uint,
+            _objinfeasible: std::os::raw::c_uint,
+            result: *mut SCIP_RESULT,
+        ) -> SCIP_RETCODE {
+            let data_ptr = unsafe { ffi::SCIPconshdlrGetData(conshdlr) };
+            assert!(!data_ptr.is_null());
+            let conshdlr_ptr = data_ptr as *mut Box<dyn Conshdlr>;
+
+            let scip_ptr = Rc::new(ScipPtr::from_raw(scip, true));
+            let model = Model {
+                scip: scip_ptr.clone(),
+                state: Solving,
+            };
+
+            let scip_conshdlr = SCIPConshdlr { raw: conshdlr };
+
+            unsafe {
+                *result = (*conshdlr_ptr).enforce_ps(model, scip_conshdlr).into();
+            }
+
+            Retcode::Okay.into()
+        }
+
         extern "C" fn conscheck(
             scip: *mut SCIP,
             conshdlr: *mut SCIP_CONSHDLR,
@@ -1274,54 +1303,32 @@ impl ScipPtr {
         }
 
         extern "C" fn conslock(
-            _scip: *mut SCIP,
-            _conshdlr: *mut SCIP_CONSHDLR,
+            scip: *mut SCIP,
+            conshdlr: *mut SCIP_CONSHDLR,
             _cons: *mut SCIP_CONS,
-            _locktype: SCIP_LOCKTYPE,
-            _nlockspos: ::std::os::raw::c_int,
-            _nlocksneg: ::std::os::raw::c_int,
+            locktype: SCIP_LOCKTYPE,
+            nlockspos: ::std::os::raw::c_int,
+            nlocksneg: ::std::os::raw::c_int,
         ) -> SCIP_RETCODE {
-            // // loops over all the variables and runs the lock method on them
-            // let data_ptr = unsafe { ffi::SCIPconshdlrGetData(conshdlr) };
-            // assert!(!data_ptr.is_null());
-            // let conshdlr_ptr = data_ptr as *mut Box<dyn Conshdlr>;
-            //
-            // let scip_ptr = Rc::new(ScipPtr::from_raw(scip, true));
-            // let model = Model {
-            //     scip: scip_ptr.clone(),
-            //     state: Solving,
-            // };
-            //
-            // let vars = model.vars();
-            // for var in vars {
-            //     let scip_conshdlr = SCIPConshdlr { raw: conshdlr };
-            //
-            //     let model = Model {
-            //         scip: scip_ptr.clone(),
-            //         state: Solving,
-            //     };
-            //
-            //     let lock_type = unsafe { (*conshdlr_ptr).lock(model, scip_conshdlr, &var) };
-            //
-            //     unsafe {
-            //         match lock_type {
-            //             LockDirection::Both => {
-            //                 ffi::SCIPaddVarLocks(
-            //                     scip,
-            //                     var.raw,
-            //                     nlockspos + nlocksneg,
-            //                     nlockspos + nlocksneg,
-            //                 );
-            //             }
-            //             LockDirection::Decrease => {
-            //                 ffi::SCIPaddVarLocks(scip, var.raw, nlockspos, nlocksneg);
-            //             }
-            //             LockDirection::Increase => {
-            //                 ffi::SCIPaddVarLocks(scip, var.raw, nlocksneg, nlockspos);
-            //             }
-            //         }
-            //     }
-            // }
+            let data_ptr = unsafe { ffi::SCIPconshdlrGetData(conshdlr) };
+            assert!(!data_ptr.is_null());
+            let conshdlr_ptr = data_ptr as *mut Box<dyn Conshdlr>;
+            let lock_dirs = unsafe { (*conshdlr_ptr).var_lock_dirs() };
+            for (var, pos_mult, neg_mult) in lock_dirs {
+                unsafe {
+                    // Standard SCIP locking convention:
+                    //   neg_mult=1 (decreasing could violate original) → nlocksdown += nlockspos
+                    //   pos_mult=1 (increasing could violate original) → nlocksup   += nlockspos
+                    // The nlocksneg terms handle locks for the negated constraint.
+                    ffi::SCIPaddVarLocksType(
+                        scip,
+                        var.raw,
+                        locktype,
+                        neg_mult * nlockspos + pos_mult * nlocksneg, // nlocksdown
+                        pos_mult * nlockspos + neg_mult * nlocksneg, // nlocksup
+                    );
+                }
+            }
             Retcode::Okay.into()
         }
 
@@ -1349,13 +1356,39 @@ impl ScipPtr {
             0,
             false.into(),
             Some(consenfolp),
-            None,
+            Some(consenfops),
             Some(conscheck),
             Some(conslock),
             cons_faker,
         ));
 
         scip_call!(ffi::SCIPsetConshdlrFree(self.raw, conshdlr, Some(consfree)));
+
+        // Create a single dummy SCIP_CONS so that SCIP calls our CONSLOCK callback.
+        // CONSLOCK is invoked per-constraint (not per-handler); without a constraint
+        // object it would never fire and SCIP would freely apply dual reductions to
+        // the handler's variables.  All behavioural flags are false: enforcement and
+        // feasibility checking are already handled via needscons=false on the handler.
+        let mut dummy_cons: *mut SCIP_Cons = std::ptr::null_mut();
+        scip_call!(ffi::SCIPcreateCons(
+            self.raw,
+            &mut dummy_cons,
+            c_name.as_ptr(),
+            conshdlr,
+            std::ptr::null_mut() as *mut SCIP_CONSDATA,
+            false.into(), // initial      — not in initial LP
+            false.into(), // separate
+            false.into(), // enforce      — handler enforces via needscons=false
+            false.into(), // check        — handler checks via needscons=false
+            false.into(), // propagate
+            false.into(), // local
+            false.into(), // modifiable
+            false.into(), // dynamic
+            false.into(), // removable
+            false.into(), // stickingatnode
+        ));
+        scip_call!(ffi::SCIPaddCons(self.raw, dummy_cons)); // triggers CONSLOCK
+        scip_call!(ffi::SCIPreleaseCons(self.raw, &mut dummy_cons));
 
         Ok(())
     }
