@@ -1567,6 +1567,24 @@ impl<T> Model<T> {
         self.set_display_verbosity(0)
     }
 
+    /// Redirects SCIP's solver output to `path`.
+    /// Pairs with `quiet_messagehdlr()` to silence the terminal while keeping a log on disk.
+    pub fn set_log_file(&self, path: &str) {
+        let c_path = std::ffi::CString::new(path).expect("path contains nul byte");
+        unsafe { ffi::SCIPsetMessagehdlrLogfile(self.scip.raw, c_path.as_ptr()) };
+    }
+
+    /// Suppresses terminal output from SCIP's message handler while still writing
+    /// to a log file (if one has been set with `set_log_file`).
+    ///
+    /// Unlike `hide_output()` (which sets `display/verblevel=0` and prevents messages
+    /// from reaching the handler at all), this keeps the verbosity level intact so that
+    /// all output is forwarded to the log file but not printed to the terminal.
+    pub fn quiet_messagehdlr(self) -> Self {
+        unsafe { ffi::SCIPsetMessagehdlrQuiet(self.scip.raw, 1) };
+        self
+    }
+
     /// Sets the time limit for the optimization model.
     ///
     /// # Arguments
