@@ -1770,6 +1770,11 @@ impl<T> Model<T> {
         unsafe { ffi::SCIPepsilon(self.scip.raw) }
     }
 
+    /// Returns SCIP's primal feasibility tolerance (numerics/feastol).
+    pub fn feastol(&self) -> f64 {
+        unsafe { ffi::SCIPfeastol(self.scip.raw) }
+    }
+
     #[cfg(feature = "datastore")]
     /// Set generic data attached to the model
     pub fn set_data<D: 'static>(&mut self, data: D) {
