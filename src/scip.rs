@@ -1196,6 +1196,8 @@ impl ScipPtr {
         desc: &str,
         enfopriority: i32,
         checkpriority: i32,
+        sepafreq: i32,
+        sepapriority: i32,
         conshdlr: Box<dyn Conshdlr>,
     ) -> Result<(), Retcode> {
         let c_name = CString::new(name).unwrap();
@@ -1363,6 +1365,39 @@ impl ScipPtr {
         ));
 
         scip_call!(ffi::SCIPsetConshdlrFree(self.raw, conshdlr, Some(consfree)));
+
+        extern "C" fn conssepalp(
+            scip: *mut ffi::SCIP,
+            conshdlr: *mut ffi::SCIP_CONSHDLR,
+            _conss: *mut *mut ffi::SCIP_CONS,
+            _nconss: ::std::os::raw::c_int,
+            _nusefulconss: ::std::os::raw::c_int,
+            result: *mut ffi::SCIP_RESULT,
+        ) -> ffi::SCIP_RETCODE {
+            let data_ptr = unsafe { ffi::SCIPconshdlrGetData(conshdlr) };
+            assert!(!data_ptr.is_null());
+            let conshdlr_ptr = data_ptr as *mut Box<dyn Conshdlr>;
+            let scip_ptr = Rc::new(ScipPtr::from_raw(scip, true));
+            let model = Model {
+                scip: scip_ptr.clone(),
+                state: Solving,
+            };
+            let scip_conshdlr = SCIPConshdlr { raw: conshdlr };
+            unsafe {
+                *result = (*conshdlr_ptr).sepa_lp(model, scip_conshdlr).into();
+            }
+            Retcode::Okay.into()
+        }
+
+        scip_call!(ffi::SCIPsetConshdlrSepa(
+            self.raw,
+            conshdlr,
+            Some(conssepalp),
+            None,
+            sepafreq,
+            sepapriority,
+            false.into(),
+        ));
 
         // Create a single dummy SCIP_CONS so that SCIP calls our CONSLOCK callback.
         // CONSLOCK is invoked per-constraint (not per-handler); without a constraint

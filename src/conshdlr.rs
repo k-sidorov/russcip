@@ -48,6 +48,15 @@ pub trait Conshdlr {
         self.enforce(model, conshdlr)
     }
 
+    /// Separate cutting planes for the current LP solution (CONSSEPALP).
+    ///
+    /// Called during SCIP's separation phase, which is bounded by
+    /// `separating/maxroundsroot` at the root and `separating/maxrounds` elsewhere.
+    /// The default does nothing (returns `Feasible`); override to add LP cuts.
+    fn sepa_lp(&mut self, _model: Model<Solving>, _conshdlr: SCIPConshdlr) -> ConshdlrResult {
+        ConshdlrResult::DidNotFind
+    }
+
     /// Variable lock directions for this constraint.
     ///
     /// SCIP's CONSLOCK callback is called (via a dummy constraint object created in
@@ -71,10 +80,12 @@ pub trait Conshdlr {
     }
 }
 
-/// The result of enforcing a constraint handler.
+/// The result of enforcing or separating in a constraint handler.
 pub enum ConshdlrResult {
-    /// States that the problem is feasible.
+    /// States that the problem is feasible (valid for CONSENFOLP/CONSENFOPS).
     Feasible,
+    /// No cuts or domain reductions were found (valid for CONSSEPALP).
+    DidNotFind,
     /// States that the problem is infeasible.
     CutOff,
     /// Added another constraint that resolves the infeasibility.
@@ -93,6 +104,7 @@ impl From<ConshdlrResult> for ffi::SCIP_Result {
     fn from(result: ConshdlrResult) -> Self {
         match result {
             ConshdlrResult::Feasible => ffi::SCIP_Result_SCIP_FEASIBLE,
+            ConshdlrResult::DidNotFind => ffi::SCIP_Result_SCIP_DIDNOTFIND,
             ConshdlrResult::CutOff => ffi::SCIP_Result_SCIP_CUTOFF,
             ConshdlrResult::ConsAdded => ffi::SCIP_Result_SCIP_CONSADDED,
             ConshdlrResult::ReducedDom => ffi::SCIP_Result_SCIP_REDUCEDDOM,
@@ -190,6 +202,8 @@ mod tests {
             "All infeasible constraint handler",
             -1,
             -1,
+            -1,
+            0,
             Box::new(AllInfeasibleConshdlr {}),
         );
 

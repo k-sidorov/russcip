@@ -354,10 +354,12 @@ impl Model<ProblemCreated> {
         desc: &str,
         enfopriority: i32,
         checkpriority: i32,
+        sepafreq: i32,
+        sepapriority: i32,
         conshdlr: Box<dyn Conshdlr>,
     ) {
         self.scip
-            .include_conshdlr(name, desc, enfopriority, checkpriority, conshdlr)
+            .include_conshdlr(name, desc, enfopriority, checkpriority, sepafreq, sepapriority, conshdlr)
             .expect("Failed to include constraint handler at state ProblemCreated");
     }
 
